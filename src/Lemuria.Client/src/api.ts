@@ -41,10 +41,19 @@ export interface SchemaColumn {
   nullable: boolean;
   isPrimaryKey: boolean;
 }
+/** columns and refColumns pair up by position. */
+export interface ForeignKey {
+  name: string;
+  columns: string[];
+  refSchema: string;
+  refTable: string;
+  refColumns: string[];
+}
 export interface SchemaObject {
   name: string;
   type: 'table' | 'view';
   columns: SchemaColumn[];
+  foreignKeys: ForeignKey[];
 }
 export interface SchemaNode {
   name: string;
@@ -52,6 +61,21 @@ export interface SchemaNode {
 }
 export interface SchemaInfo {
   schemas: SchemaNode[];
+}
+
+/** Per-table extras, loaded when a table is expanded in the tree. ddl recreates the object (never run by the server). */
+export interface ObjectDetails {
+  /** definition is the short form (expression) for check/default/exclude. */
+  constraints: {
+    name: string;
+    type: 'primary' | 'unique' | 'foreign' | 'check' | 'default' | 'exclude';
+    columns: string[];
+    definition: string | null;
+    ddl: string;
+  }[];
+  /** isConstraint: backs a primary key/unique/exclusion constraint, so it is dropped via the constraint. */
+  indexes: { name: string; kind: string; isUnique: boolean; isPrimaryKey: boolean; isConstraint: boolean; columns: string[]; ddl: string }[];
+  triggers: { name: string; timing: 'BEFORE' | 'AFTER' | 'INSTEAD OF'; events: string[]; enabled: boolean; ddl: string }[];
 }
 
 export type CellValue = string | number | boolean | null;
@@ -117,6 +141,11 @@ export const api = {
     request<SchemaInfo>(
       'GET',
       `/api/connections/${id}/schema${database ? `?database=${encodeURIComponent(database)}` : ''}`,
+    ),
+  objectDetails: (id: string, database: string, schema: string, name: string) =>
+    request<ObjectDetails>(
+      'GET',
+      `/api/connections/${id}/object-details?${new URLSearchParams({ database, schema, name })}`,
     ),
   query: (connectionId: string, database: string | null, sql: string, signal?: AbortSignal) =>
     request<QueryResponse>('POST', '/api/query', { connectionId, database, sql }, signal),

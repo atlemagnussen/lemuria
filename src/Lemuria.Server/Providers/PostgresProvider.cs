@@ -56,10 +56,35 @@ public sealed class PostgresProvider : IDbProvider
         return result;
     }
 
+    /// <summary>Schemas the explorer hides. Used with alias n for pg_namespace.</summary>
+    private const string VisibleSchema = """
+        n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\_toast%'
+          AND n.nspname NOT LIKE 'pg\_temp\_%'
+          AND has_schema_privilege(n.oid, 'USAGE')
+        """;
+
     public async Task<SchemaInfo> GetSchemaAsync(DbConnection open, CancellationToken ct)
     {
-        // Tables (incl. partitioned + foreign), views and materialized views; partitions themselves are hidden.
-        const string sql = """
+        // Two result sets (see SchemaReader): foreign keys, then columns.
+        // Tables (incl. partitioned + foreign), views and materialized views; partitions themselves are hidden,
+        // and so are the FK copies Postgres makes per partition (conparentid <> 0).
+        const string foreignKeys = $"""
+            SELECT n.nspname, c.relname, con.conname, rn.nspname, rc.relname, a.attname, ra.attname
+            FROM pg_constraint con
+            JOIN pg_class c ON c.oid = con.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_class rc ON rc.oid = con.confrelid
+            JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+            CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(col, refcol, ord)
+            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.col
+            JOIN pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = k.refcol
+            WHERE con.contype = 'f' AND con.conparentid = 0 AND NOT c.relispartition
+              AND {VisibleSchema}
+            ORDER BY n.nspname, c.relname, con.conname, k.ord
+            """;
+
+        const string columns = $"""
             SELECT n.nspname, c.relname, c.relkind::text, a.attname,
                    format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
                    EXISTS (SELECT 1 FROM pg_index i
@@ -69,50 +94,127 @@ public sealed class PostgresProvider : IDbProvider
             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
             WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm')
               AND NOT c.relispartition
-              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg\_toast%'
-              AND n.nspname NOT LIKE 'pg\_temp\_%'
-              AND has_schema_privilege(n.oid, 'USAGE')
+              AND {VisibleSchema}
             ORDER BY n.nspname, c.relname, a.attnum
             """;
 
-        await using var cmd = open.CreateCommand();
-        cmd.CommandText = sql;
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await using var batch = Batch(open, [], foreignKeys, columns);
+        await using var reader = await batch.ExecuteReaderAsync(ct);
+        return await SchemaReader.ReadAsync(
+            reader,
+            r => r.GetString(2) is "v" or "m" ? "view" : "table",
+            r => new SchemaColumn(r.GetString(3), r.GetString(4), r.GetBoolean(5), r.GetBoolean(6)),
+            ct);
+    }
 
-        var schemas = new List<SchemaNode>();
-        string? curSchema = null, curObject = null, curType = null;
-        List<SchemaObject>? objects = null;
-        List<SchemaColumn>? columns = null;
+    public async Task<ObjectDetails> GetObjectDetailsAsync(DbConnection open, string schema, string name, CancellationToken ct)
+    {
+        // Three result sets: constraints, indexes, triggers. Column lists come back as arrays.
+        // DDL comes from the pg_get_*def functions, so it is exact.
+        const string rel = "to_regclass(format('%I.%I', $1::text, $2::text))";
+        const string addConstraint = "format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s;', $1::text, $2::text, con.conname, pg_get_constraintdef(con.oid, true))";
+        const string constraints = $"""
+            SELECT con.conname, con.contype::text,
+                   ARRAY(SELECT a.attname::text
+                         FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                         JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                         ORDER BY k.ord),
+                   pg_get_constraintdef(con.oid, true),
+                   {addConstraint}
+            FROM pg_constraint con
+            WHERE con.conrelid = {rel} AND con.contype IN ('p', 'u', 'f', 'c', 'x')
+            ORDER BY array_position(ARRAY['p', 'u', 'f', 'c', 'x'], con.contype::text), con.conname
+            """;
 
-        void FlushObject()
-        {
-            if (curObject is not null) objects!.Add(new SchemaObject(curObject, curType!, columns!));
-            curObject = null;
-        }
+        // Indexes behind a primary key, unique or exclusion constraint are recreated through the constraint.
+        const string indexes = $"""
+            SELECT ic.relname, am.amname, i.indisunique, i.indisprimary,
+                   ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true)
+                                || CASE WHEN i.indoption[k - 1] & 1 = 1 THEN ' DESC' ELSE '' END -- bit 0: DESC
+                         FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k),
+                   con.oid IS NOT NULL,
+                   CASE WHEN con.oid IS NULL THEN pg_get_indexdef(i.indexrelid) || ';' ELSE {addConstraint} END
+            FROM pg_index i
+            JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_am am ON am.oid = ic.relam
+            LEFT JOIN pg_constraint con
+                   ON con.conindid = i.indexrelid AND con.conrelid = i.indrelid AND con.contype IN ('p', 'u', 'x')
+            WHERE i.indrelid = {rel}
+            ORDER BY i.indisprimary DESC, ic.relname
+            """;
 
+        // The trigger function comes first: the trigger can't be created without it.
+        const string triggers = $"""
+            SELECT t.tgname, t.tgtype::int, t.tgenabled <> 'D',
+                   rtrim(pg_get_functiondef(t.tgfoid), E'\n') || E';\n\n' || pg_get_triggerdef(t.oid, true) || ';'
+                   || CASE WHEN t.tgenabled = 'D'
+                           THEN format(E'\nALTER TABLE %I.%I DISABLE TRIGGER %I;', $1::text, $2::text, t.tgname)
+                           ELSE '' END
+            FROM pg_trigger t
+            WHERE t.tgrelid = {rel} AND NOT t.tgisinternal
+            ORDER BY t.tgname
+            """;
+
+        await using var batch = Batch(open, [schema, name], constraints, indexes, triggers);
+        // pg_get_*def leave out the schema of names on the search_path. An empty path makes the DDL fully
+        // qualified, so it also works elsewhere. Transaction-local: the batch is one implicit transaction.
+        batch.BatchCommands.Insert(0, new NpgsqlBatchCommand("SELECT set_config('search_path', 'pg_catalog', true)"));
+        await using var reader = await batch.ExecuteReaderAsync(ct);
+        await reader.NextResultAsync(ct);
+
+        var constraintList = new List<TableConstraint>();
         while (await reader.ReadAsync(ct))
         {
-            var schema = reader.GetString(0);
-            var obj = reader.GetString(1);
-            if (schema != curSchema)
+            var type = reader.GetString(1) switch
             {
-                FlushObject();
-                curSchema = schema;
-                objects = [];
-                schemas.Add(new SchemaNode(schema, objects));
-            }
-            if (obj != curObject)
-            {
-                FlushObject();
-                curObject = obj;
-                curType = reader.GetString(2) is "v" or "m" ? "view" : "table";
-                columns = [];
-            }
-            columns!.Add(new SchemaColumn(reader.GetString(3), reader.GetString(4), reader.GetBoolean(5), reader.GetBoolean(6)));
+                "p" => "primary",
+                "u" => "unique",
+                "f" => "foreign",
+                "c" => "check",
+                _ => "exclude",
+            };
+            var definition = type is "check" or "exclude" ? reader.GetString(3) : null;
+            constraintList.Add(new TableConstraint(reader.GetString(0), type, reader.GetFieldValue<string[]>(2), definition, reader.GetString(4)));
         }
-        FlushObject();
-        return new SchemaInfo(schemas);
+
+        await reader.NextResultAsync(ct);
+        var indexList = new List<TableIndex>();
+        while (await reader.ReadAsync(ct))
+            indexList.Add(new TableIndex(reader.GetString(0), reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3),
+                reader.GetBoolean(5), reader.GetFieldValue<string[]>(4), reader.GetString(6)));
+
+        await reader.NextResultAsync(ct);
+        var triggerList = new List<TableTrigger>();
+        while (await reader.ReadAsync(ct))
+        {
+            // tgtype bits (pg_trigger.h): 2 BEFORE, 4 INSERT, 8 DELETE, 16 UPDATE, 32 TRUNCATE, 64 INSTEAD OF.
+            var bits = reader.GetInt32(1);
+            var timing = (bits & 64) != 0 ? "INSTEAD OF" : (bits & 2) != 0 ? "BEFORE" : "AFTER";
+            List<string> events = [];
+            if ((bits & 4) != 0) events.Add("INSERT");
+            if ((bits & 16) != 0) events.Add("UPDATE");
+            if ((bits & 8) != 0) events.Add("DELETE");
+            if ((bits & 32) != 0) events.Add("TRUNCATE");
+            triggerList.Add(new TableTrigger(reader.GetString(0), timing, events, reader.GetBoolean(2), reader.GetString(3)));
+        }
+
+        return new ObjectDetails(constraintList, indexList, triggerList);
+    }
+
+    /// <summary>
+    /// One round trip, one result set per statement. A batch, not a multi-statement command: SQL rewriting is off
+    /// (see the csproj), so a command takes one statement and positional $1, $2 parameters only.
+    /// </summary>
+    private static NpgsqlBatch Batch(DbConnection open, string[] parameters, params string[] statements)
+    {
+        var batch = new NpgsqlBatch((NpgsqlConnection)open);
+        foreach (var sql in statements)
+        {
+            var command = new NpgsqlBatchCommand(sql);
+            foreach (var value in parameters) command.Parameters.Add(new NpgsqlParameter { Value = value });
+            batch.BatchCommands.Add(command);
+        }
+        return batch;
     }
 
     /// <summary>

@@ -1,6 +1,9 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
 import { api, type Connection, type SchemaInfo } from './api.js';
 
+/** database undefined = every database of the connection. */
+export type SchemaInvalidated = { connectionId: string; database?: string };
+
 /** Minimal app-wide store: connections + cached schema metadata. */
 class AppStore extends EventTarget {
   connections: Connection[] = [];
@@ -27,8 +30,15 @@ class AppStore extends EventTarget {
     return p;
   }
 
-  invalidateSchema(connectionId: string) {
-    for (const key of [...this.schemas.keys()]) if (key.startsWith(connectionId + '|')) this.schemas.delete(key);
+  /**
+   * Drop cached schemas for a connection, or for one database of it. Then tell open editors
+   * ('schema-invalidated') so their autocomplete reloads. The entry for the default database (key `id|`)
+   * is always dropped too: it may be the same database under another name.
+   */
+  invalidateSchema(connectionId: string, database?: string) {
+    const keys = database === undefined ? [...this.schemas.keys()].filter((k) => k.startsWith(connectionId + '|')) : [`${connectionId}|${database}`, `${connectionId}|`];
+    for (const key of keys) this.schemas.delete(key);
+    this.dispatchEvent(new CustomEvent<SchemaInvalidated>('schema-invalidated', { detail: { connectionId, database } }));
     this.changed();
   }
 

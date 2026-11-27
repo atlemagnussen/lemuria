@@ -24,7 +24,11 @@ public interface IDbProvider
 
     Task<IReadOnlyList<string>> GetDatabasesAsync(DbConnection open, CancellationToken ct);
 
+    /// <summary>All tables/views with columns and outgoing foreign keys. Loaded once per database (tree + autocomplete).</summary>
     Task<SchemaInfo> GetSchemaAsync(DbConnection open, CancellationToken ct);
+
+    /// <summary>Per-table extras the tree loads on expand: constraints (incl. FKs), indexes, triggers, each with its DDL.</summary>
+    Task<ObjectDetails> GetObjectDetailsAsync(DbConnection open, string schema, string name, CancellationToken ct);
 
     /// <summary>Split a script into batches (e.g. on GO for SQL Server). Each batch knows its starting line.</summary>
     IReadOnlyList<SqlBatch> SplitBatches(string sql);
@@ -46,9 +50,31 @@ public sealed record SchemaInfo(IReadOnlyList<SchemaNode> Schemas);
 public sealed record SchemaNode(string Name, IReadOnlyList<SchemaObject> Objects);
 
 /// <summary>Type: "table" | "view".</summary>
-public sealed record SchemaObject(string Name, string Type, IReadOnlyList<SchemaColumn> Columns);
+public sealed record SchemaObject(string Name, string Type, IReadOnlyList<SchemaColumn> Columns, IReadOnlyList<ForeignKey> ForeignKeys);
 
 public sealed record SchemaColumn(string Name, string DataType, bool Nullable, bool IsPrimaryKey);
+
+/// <summary>Columns and RefColumns pair up by position.</summary>
+public sealed record ForeignKey(string Name, IReadOnlyList<string> Columns, string RefSchema, string RefTable, IReadOnlyList<string> RefColumns);
+
+public sealed record ObjectDetails(IReadOnlyList<TableConstraint> Constraints, IReadOnlyList<TableIndex> Indexes, IReadOnlyList<TableTrigger> Triggers);
+
+// Ddl on the records below: a script that recreates the object, shown by "Show definition". Never run by the server.
+
+/// <summary>
+/// Type: "primary" | "unique" | "foreign" | "check" | "default" | "exclude".
+/// Definition is the short form for check/default/exclude (the expression), shown as a tooltip.
+/// </summary>
+public sealed record TableConstraint(string Name, string Type, IReadOnlyList<string> Columns, string? Definition, string Ddl);
+
+/// <summary>
+/// Kind is the engine's index type, e.g. "clustered", "nonclustered", "btree", "gin".
+/// IsConstraint: the index backs a primary key or unique constraint (drop the constraint, not the index).
+/// </summary>
+public sealed record TableIndex(string Name, string Kind, bool IsUnique, bool IsPrimaryKey, bool IsConstraint, IReadOnlyList<string> Columns, string Ddl);
+
+/// <summary>Timing: "BEFORE" | "AFTER" | "INSTEAD OF". Events: "INSERT", "UPDATE", "DELETE", "TRUNCATE".</summary>
+public sealed record TableTrigger(string Name, string Timing, IReadOnlyList<string> Events, bool Enabled, string Ddl);
 
 public sealed record QueryError(string Message, int? Line, int? Number);
 

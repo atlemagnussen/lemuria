@@ -1,6 +1,6 @@
 import { LitElement, css, html, type PropertyValues } from 'lit';
 import { api, ApiError, type QueryResponse } from '../api.js';
-import { store, StoreController } from '../store.js';
+import { store, StoreController, type SchemaInvalidated } from '../store.js';
 import type { LmSqlEditor, RunDetail } from './lm-sql-editor.js';
 import './lm-sql-editor.js';
 import './lm-results.js';
@@ -120,6 +120,23 @@ export class LmQueryTab extends LitElement {
       </wa-split-panel>
     `;
   }
+
+  connectedCallback() {
+    super.connectedCallback();
+    store.addEventListener('schema-invalidated', this.onSchemaInvalidated);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    store.removeEventListener('schema-invalidated', this.onSchemaInvalidated);
+  }
+
+  /** Reload autocomplete when the tree refreshes this tab's database (a null database may be any of them). */
+  private onSchemaInvalidated = (e: Event) => {
+    const { connectionId, database } = (e as CustomEvent<SchemaInvalidated>).detail;
+    const m = this.model;
+    if (m.connectionId === connectionId && (database === undefined || m.database === null || m.database === database)) this.loadSchema();
+  };
 
   firstUpdated() {
     this.loadDatabases();

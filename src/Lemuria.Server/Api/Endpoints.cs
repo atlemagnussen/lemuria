@@ -58,6 +58,11 @@ public static class Endpoints
         connections.MapGet("/{id:guid}/schema", async (Guid id, string? database, QueryService query, CancellationToken ct) =>
             await WithConnection(() => query.OpenAsync(id, database, ct), (p, c) => p.GetSchemaAsync(c, ct)));
 
+        // Query string, not path segments: object names may contain '/' or '.'.
+        connections.MapGet("/{id:guid}/object-details",
+            async (Guid id, string? database, string schema, string name, QueryService query, CancellationToken ct) =>
+                await WithConnection(() => query.OpenAsync(id, database, ct), (p, c) => p.GetObjectDetailsAsync(c, schema, name, ct)));
+
         api.MapPost("/query", async (QueryRequest request, QueryService query, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(request.Sql)) return Results.BadRequest(new { error = "SQL is empty." });

@@ -73,7 +73,7 @@ Connect with type _PostgreSQL_, host `localhost`, port `54329`, user `postgres` 
 ```
 src/
   Lemuria.Server/          ASP.NET Core (.NET 10)
-    Api/Endpoints.cs         Minimal API: /api/connections, /databases, /schema, /query
+    Api/Endpoints.cs         Minimal API: /api/connections, /databases, /schema, /object-details, /query
     Connections/             Profiles stored as JSON in %LOCALAPPDATA%/Lemuria (password encrypted via Data Protection)
     Providers/               IDbProvider: everything engine-specific (SQL Server, PostgreSQL)
     Query/QueryService.cs    Generic ADO.NET execution: batches, multiple result sets, messages, row cap, cancellation
