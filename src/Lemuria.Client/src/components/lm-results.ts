@@ -123,7 +123,8 @@ export class LmResults extends LitElement {
   render() {
     const r = this.response;
     if (this.running && !r) return html`<div class="placeholder"><wa-spinner></wa-spinner>Executing…</div>`;
-    if (this.failure) return html`<div class="messages"><span class="error">${this.failure}</span></div>`;
+    // .messages is absolutely positioned, so it must sit inside .body (position: relative).
+    if (this.failure) return html`<div class="body"><div class="messages"><span class="error">${this.failure}</span></div></div>`;
     if (!r) return html`<div class="placeholder">Run a query with Ctrl+Enter or F5</div>`;
 
     const sets = r.resultSets;
