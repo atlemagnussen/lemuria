@@ -1,5 +1,11 @@
 // Typed client for the .NET API. Keep in sync with Lemuria.Server/Api/Endpoints.cs.
 
+/**
+ * sql: SQL login. entra: Entra ID user, signed in with device code (username = account, no password).
+ * entra-sp: Entra ID service principal (username = client ID, password = client secret).
+ */
+export type AuthType = 'sql' | 'entra' | 'entra-sp';
+
 export interface Connection {
   id: string;
   name: string;
@@ -7,7 +13,7 @@ export interface Connection {
   host: string;
   port: number | null;
   database: string | null;
-  authType: 'sql';
+  authType: AuthType;
   username: string | null;
   hasPassword: boolean;
   encrypt: boolean;
@@ -21,7 +27,7 @@ export interface ConnectionInput {
   host: string;
   port: number | null;
   database: string | null;
-  authType: 'sql';
+  authType: AuthType;
   username: string | null;
   /** null keeps the stored password on update. */
   password: string | null;
@@ -110,7 +116,51 @@ export class ApiError extends Error {
   }
 }
 
+/** Sent with a 401 when an Entra ID account must sign in before the request can succeed. */
+export interface SignInRequest {
+  username: string;
+  tenant: string | null;
+}
+
+export interface DeviceCodeFlow {
+  id: string;
+  state: 'pending' | 'done' | 'error' | 'cancelled';
+  userCode: string | null;
+  verificationUri: string | null;
+  username: string | null;
+  error: string | null;
+}
+
+/** Runs the sign-in UI; resolves when signed in, rejects when the user gives up. Set by lm-entra-signin. */
+let signInHandler: ((req: SignInRequest) => Promise<void>) | null = null;
+let pendingSignIn: Promise<void> | null = null;
+
+export function setSignInHandler(handler: (req: SignInRequest) => Promise<void>) {
+  signInHandler = handler;
+}
+
+/** One sign-in at a time: the tree and the editor often fail together, and they all wait for the same sign-in. */
+function signIn(req: SignInRequest) {
+  pendingSignIn ??= signInHandler!(req).finally(() => (pendingSignIn = null));
+  return pendingSignIn;
+}
+
 async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  try {
+    return await send<T>(method, url, body, signal);
+  } catch (e) {
+    const req = e instanceof ApiError && e.status === 401 ? (e.details as { signIn?: SignInRequest })?.signIn : undefined;
+    if (!req || !signInHandler) throw e;
+    try {
+      await signIn(req);
+    } catch {
+      throw e; // sign-in cancelled or failed: report the original error
+    }
+    return send<T>(method, url, body, signal);
+  }
+}
+
+async function send<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, {
     method,
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
@@ -147,6 +197,9 @@ export const api = {
       'GET',
       `/api/connections/${id}/object-details?${new URLSearchParams({ database, schema, name })}`,
     ),
+  startDeviceCode: (req: SignInRequest) => send<DeviceCodeFlow>('POST', '/api/entra/device-code', req),
+  deviceCode: (id: string) => send<DeviceCodeFlow>('GET', `/api/entra/device-code/${id}`),
+  cancelDeviceCode: (id: string) => send<void>('DELETE', `/api/entra/device-code/${id}`),
   query: (connectionId: string, database: string | null, sql: string, signal?: AbortSignal) =>
     request<QueryResponse>('POST', '/api/query', { connectionId, database, sql }, signal),
 };

@@ -2,6 +2,7 @@ using System.Collections;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using Lemuria.Server.Connections;
 using Lemuria.Server.Providers;
 
@@ -36,9 +37,10 @@ public sealed class QueryService(ConnectionStore store, ProviderRegistry provide
             await connection.OpenAsync(ct);
             return (provider, connection);
         }
-        catch
+        catch (Exception ex)
         {
             await connection.DisposeAsync();
+            if (provider.MapOpenError(resolved, ex) is { } cause) ExceptionDispatchInfo.Throw(cause);
             throw;
         }
     }

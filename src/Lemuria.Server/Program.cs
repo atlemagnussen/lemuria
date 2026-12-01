@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.DataProtection;
 using Lemuria.Server.Api;
+using Lemuria.Server.Auth;
 using Lemuria.Server.Connections;
 using Lemuria.Server.Providers;
 using Lemuria.Server.Query;
@@ -13,6 +14,7 @@ builder.Services.AddDataProtection()
     .SetApplicationName("Lemuria")
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(paths.DataDirectory, "keys")));
 
+builder.Services.AddSingleton<EntraTokenService>();
 builder.Services.AddSingleton<IDbProvider, SqlServerProvider>();
 builder.Services.AddSingleton<IDbProvider, PostgresProvider>();
 builder.Services.AddSingleton<ProviderRegistry>();

@@ -1,5 +1,17 @@
 namespace Lemuria.Server.Connections;
 
+public static class AuthTypes
+{
+    /// <summary>SQL login: Username + Password.</summary>
+    public const string Sql = "sql";
+    /// <summary>Microsoft Entra ID user, signed in with the device code flow. Username = the account (UPN). No password.</summary>
+    public const string Entra = "entra";
+    /// <summary>Microsoft Entra ID service principal. Username = application (client) ID, Password = client secret.</summary>
+    public const string EntraServicePrincipal = "entra-sp";
+
+    public static bool IsEntra(string authType) => authType is Entra or EntraServicePrincipal;
+}
+
 /// <summary>A saved database connection. Password is stored encrypted (Data Protection).</summary>
 public sealed class ConnectionProfile
 {
@@ -10,7 +22,7 @@ public sealed class ConnectionProfile
     public string Host { get; set; } = "";
     public int? Port { get; set; }
     public string? Database { get; set; }
-    /// <summary>Authentication type. Only "sql" (username/password) for now.</summary>
+    /// <summary>One of <see cref="AuthTypes"/>. Username/password mean different things per type (see there).</summary>
     public string AuthType { get; set; } = "sql";
     public string? Username { get; set; }
     public string? ProtectedPassword { get; set; }

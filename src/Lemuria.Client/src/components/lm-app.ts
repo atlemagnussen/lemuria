@@ -5,6 +5,7 @@ import type { LmConnectionDialog } from './lm-connection-dialog.js';
 import type { LmQueryTab, QueryTabModel } from './lm-query-tab.js';
 import './lm-connection-tree.js';
 import './lm-connection-dialog.js';
+import './lm-entra-signin.js';
 import './lm-query-tab.js';
 
 const TABS_KEY = 'lm-tabs';
@@ -213,6 +214,7 @@ export class LmApp extends LitElement {
         </div>
       </wa-split-panel>
       <lm-connection-dialog></lm-connection-dialog>
+      <lm-entra-signin></lm-entra-signin>
     `;
   }
 

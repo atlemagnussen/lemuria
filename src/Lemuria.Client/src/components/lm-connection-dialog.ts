@@ -1,5 +1,5 @@
 import { LitElement, css, html, nothing } from 'lit';
-import { api, ApiError, type Connection, type ConnectionInput } from '../api.js';
+import { api, ApiError, type AuthType, type Connection, type ConnectionInput } from '../api.js';
 import { store } from '../store.js';
 
 type TestState = { kind: 'idle' } | { kind: 'testing' } | { kind: 'ok'; version?: string } | { kind: 'error'; message: string };
@@ -17,6 +17,19 @@ const blank = (): ConnectionInput => ({
   encrypt: true,
   trustServerCertificate: false,
 });
+
+const authLabels: Record<AuthType, string> = {
+  sql: 'SQL login',
+  entra: 'Microsoft Entra ID (user account)',
+  'entra-sp': 'Microsoft Entra ID (service principal)',
+};
+
+/** Labels for the username and password fields per auth type; no password label = no password field. */
+const authFields: Record<AuthType, { username: string; password?: string }> = {
+  sql: { username: 'Username', password: 'Password' },
+  entra: { username: 'Account' },
+  'entra-sp': { username: 'Application (client) ID', password: 'Client secret' },
+};
 
 const defaultPorts: Record<string, string> = { sqlserver: '1433', postgres: '5432' };
 
@@ -57,6 +70,10 @@ export class LmConnectionDialog extends LitElement {
     .full {
       grid-column: 1 / -1;
     }
+    .hint {
+      font-size: var(--wa-font-size-s);
+      color: var(--wa-color-text-quiet);
+    }
     .checks {
       display: flex;
       gap: var(--wa-space-l);
@@ -91,6 +108,7 @@ export class LmConnectionDialog extends LitElement {
 
   render() {
     const f = this.form;
+    const fields = authFields[f.authType];
     const isEdit = !!this.existing;
     return html`
       <wa-dialog label=${isEdit ? `Edit connection` : 'New connection'} ?open=${this.open} @wa-after-hide=${this.onHide} style="--width: 34rem">
@@ -109,18 +127,35 @@ export class LmConnectionDialog extends LitElement {
             .value=${f.database ?? ''}
             @input=${this.bind('database')}
           ></wa-input>
-          <wa-input label="Username" required autocomplete="off" .value=${f.username ?? ''} @input=${this.bind('username')}></wa-input>
-          <div></div>
+          ${f.provider === 'sqlserver'
+            ? html`<wa-select class="full" label="Authentication" .value=${f.authType} @change=${this.setAuthType}>
+                ${Object.entries(authLabels).map(([value, label]) => html`<wa-option value=${value}>${label}</wa-option>`)}
+              </wa-select>`
+            : nothing}
           <wa-input
             class="full"
-            label="Password"
-            type="password"
-            password-toggle
-            autocomplete="new-password"
-            placeholder=${isEdit && this.existing?.hasPassword ? '(unchanged)' : ''}
-            .value=${f.password ?? ''}
-            @input=${(e: Event) => (this.form = { ...this.form, password: (e.target as HTMLInputElement).value })}
+            label=${fields.username}
+            placeholder=${f.authType === 'entra' ? 'name@company.com' : ''}
+            required
+            autocomplete="off"
+            .value=${f.username ?? ''}
+            @input=${this.bind('username')}
           ></wa-input>
+          ${fields.password
+            ? html`<wa-input
+                class="full"
+                label=${fields.password}
+                type="password"
+                password-toggle
+                autocomplete="new-password"
+                placeholder=${isEdit && this.existing?.hasPassword && this.existing.authType === f.authType ? '(unchanged)' : ''}
+                .value=${f.password ?? ''}
+                @input=${(e: Event) => (this.form = { ...this.form, password: (e.target as HTMLInputElement).value })}
+              ></wa-input>`
+            : nothing}
+          ${f.authType === 'entra'
+            ? html`<div class="full hint">You sign in to Microsoft with a device code the first time Lemuria connects. The sign-in is kept until it expires.</div>`
+            : nothing}
           <div class="full checks">
             <wa-checkbox ?checked=${f.encrypt} @change=${this.bindCheck('encrypt')}>Encrypt</wa-checkbox>
             <wa-checkbox ?checked=${f.trustServerCertificate} @change=${this.bindCheck('trustServerCertificate')}>Trust server certificate</wa-checkbox>
@@ -160,7 +195,17 @@ export class LmConnectionDialog extends LitElement {
     // Local Postgres servers often have no TLS, so a new Postgres connection starts with Encrypt off
     // (TLS is still used when the server offers it). Edits keep whatever the user chose.
     const encrypt = this.existing ? this.form.encrypt : provider === 'sqlserver';
-    this.form = { ...this.form, provider, encrypt };
+    // Entra ID is SQL Server only.
+    const authType = provider === 'sqlserver' ? this.form.authType : 'sql';
+    this.form = { ...this.form, provider, encrypt, authType };
+    this.test = { kind: 'idle' };
+  };
+
+  private setAuthType = (e: Event) => {
+    const authType = (e.target as HTMLSelectElement).value as AuthType;
+    if (authType === this.form.authType) return;
+    // A secret means something else per type, so never reuse the stored one across types.
+    this.form = { ...this.form, authType, password: authFields[authType].password ? '' : null };
     this.test = { kind: 'idle' };
   };
 

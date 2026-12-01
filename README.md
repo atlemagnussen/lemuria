@@ -11,7 +11,7 @@ The project is named **Lemuria**.
 Follow a Classic left menu - main window to the right layout.
 
 - Define SQL Server and PostgreSQL connections
-- Authenticate with SQL user
+- Authenticate with SQL user, or Microsoft Entra ID (SQL Server: user account via device code, or service principal)
 - Query with autocomplete
 - Display results in grid
 

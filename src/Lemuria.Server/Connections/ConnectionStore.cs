@@ -55,7 +55,9 @@ public sealed class ConnectionStore
             profile.Username = input.Username;
             profile.Encrypt = input.Encrypt;
             profile.TrustServerCertificate = input.TrustServerCertificate;
-            if (input.Password is not null)
+            if (input.AuthType == AuthTypes.Entra)
+                profile.ProtectedPassword = null;
+            else if (input.Password is not null)
                 profile.ProtectedPassword = input.Password.Length == 0 ? null : _protector.Protect(input.Password);
 
             await PersistAsync(all, ct);

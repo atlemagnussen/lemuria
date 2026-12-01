@@ -36,6 +36,12 @@ public interface IDbProvider
     /// <summary>Wire up server messages (PRINT, RAISERROR low severity, NOTICE, ...).</summary>
     void OnMessage(DbConnection connection, Action<string> onMessage);
 
+    /// <summary>
+    /// The real cause of a failed open, when the driver hides it (e.g. an Entra sign-in that is needed).
+    /// Null = rethrow the driver's exception.
+    /// </summary>
+    Exception? MapOpenError(ResolvedConnection connection, Exception ex) => null;
+
     /// <summary>Extract a friendly error (with line number when available) from a provider exception.</summary>
     QueryError? TryMapError(Exception ex, SqlBatch batch);
 

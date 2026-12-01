@@ -1,12 +1,15 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
+using Lemuria.Server.Auth;
 using Lemuria.Server.Connections;
 
 namespace Lemuria.Server.Providers;
 
-public sealed partial class SqlServerProvider : IDbProvider
+public sealed partial class SqlServerProvider(EntraTokenService entra) : IDbProvider
 {
     public string Key => "sqlserver";
     public string DisplayName => "SQL Server";
@@ -26,16 +29,33 @@ public sealed partial class SqlServerProvider : IDbProvider
 
         switch (c.AuthType)
         {
-            case "sql":
+            case AuthTypes.Sql:
                 builder.UserID = c.Username ?? "";
                 builder.Password = c.Password ?? "";
-                break;
+                return new SqlConnection(builder.ConnectionString);
+            case AuthTypes.Entra or AuthTypes.EntraServicePrincipal:
+                // A failed open must not block the pool: after a sign-in the next open has to try again at once.
+                builder.PoolBlockingPeriod = PoolBlockingPeriod.NeverBlock;
+                return new SqlConnection(builder.ConnectionString) { AccessTokenCallback = TokenCallback(c) };
             default:
                 throw new NotSupportedException($"Authentication '{c.AuthType}' is not supported yet.");
         }
-
-        return new SqlConnection(builder.ConnectionString);
     }
+
+    public Exception? MapOpenError(ResolvedConnection c, Exception ex) =>
+        AuthTypes.IsEntra(c.AuthType) ? entra.TakeFailure(c) : null;
+
+    private readonly ConcurrentDictionary<string, Func<SqlAuthenticationParameters, CancellationToken, Task<SqlAuthenticationToken>>> _callbacks = new();
+
+    /// <summary>One callback per identity: SqlClient keys its connection pool on the callback instance.</summary>
+    private Func<SqlAuthenticationParameters, CancellationToken, Task<SqlAuthenticationToken>> TokenCallback(ResolvedConnection c) =>
+        _callbacks.GetOrAdd(
+            $"{c.AuthType}|{c.Username}|{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(c.Password ?? "")))}",
+            _ => async (p, ct) =>
+            {
+                var (token, expiresOn) = await entra.GetTokenAsync(c, p.Resource, p.Authority, ct);
+                return new SqlAuthenticationToken(token, expiresOn);
+            });
 
     public string? CatalogDatabase => "master";
 
