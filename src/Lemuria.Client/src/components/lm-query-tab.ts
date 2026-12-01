@@ -1,4 +1,4 @@
-import { LitElement, css, html, type PropertyValues } from 'lit';
+import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { api, ApiError, type QueryResponse } from '../api.js';
 import { store, StoreController, type SchemaInvalidated } from '../store.js';
 import type { LmSqlEditor, RunDetail } from './lm-sql-editor.js';
@@ -22,6 +22,7 @@ export class LmQueryTab extends LitElement {
     running: { state: true },
     response: { state: true },
     failure: { state: true },
+    notice: { state: true },
   };
 
   declare model: QueryTabModel;
@@ -29,6 +30,9 @@ export class LmQueryTab extends LitElement {
   declare running: boolean;
   declare response: QueryResponse | null;
   declare failure: string | null;
+  /** Short toolbar message that does not replace the results (e.g. a format error). */
+  declare notice: string | null;
+  private noticeTimer = 0;
 
   private abort?: AbortController;
   private schemaRequest = 0;
@@ -40,6 +44,7 @@ export class LmQueryTab extends LitElement {
     this.running = false;
     this.response = null;
     this.failure = null;
+    this.notice = null;
   }
 
   static styles = css`
@@ -59,6 +64,14 @@ export class LmQueryTab extends LitElement {
     }
     .toolbar wa-select {
       width: 220px;
+    }
+    .toolbar .notice {
+      font-size: var(--wa-font-size-s);
+      color: var(--wa-color-danger-fill-loud);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
     }
     .toolbar .hint {
       margin-left: auto;
@@ -95,6 +108,9 @@ export class LmQueryTab extends LitElement {
         <wa-button size="small" appearance="outlined" ?disabled=${!this.running} @click=${this.cancel}>
           <wa-icon slot="start" name="stop"></wa-icon>Cancel
         </wa-button>
+        <wa-button size="small" appearance="outlined" title="Format SQL (Shift+Alt+F)" @click=${() => this.editor.format()}>
+          <wa-icon slot="start" name="align-left"></wa-icon>Format
+        </wa-button>
         <wa-select
           size="small"
           placeholder="Connection"
@@ -112,10 +128,13 @@ export class LmQueryTab extends LitElement {
         >
           ${this.databases.map((d, i) => html`<wa-option value=${String(i)}>${d}</wa-option>`)}
         </wa-select>
-        <span class="hint">Ctrl+Enter / F5 to run · Ctrl+Space for suggestions</span>
+        ${this.notice ? html`<span class="notice" title=${this.notice}>${this.notice}</span>` : nothing}
+        <span class="hint">Ctrl+Enter / F5 to run · Ctrl+Space for suggestions · Shift+Alt+F to format</span>
       </div>
       <wa-split-panel orientation="vertical" position="45">
-        <lm-sql-editor slot="start" .value=${m.sql} @lm-run=${(e: CustomEvent<RunDetail>) => this.run(e.detail)}></lm-sql-editor>
+        <lm-sql-editor slot="start" .value=${m.sql} @lm-run=${(e: CustomEvent<RunDetail>) => this.run(e.detail)}
+          @lm-format-error=${(e: CustomEvent<string>) => this.showNotice(e.detail)}
+        ></lm-sql-editor>
         <lm-results slot="end" .response=${this.response} .running=${this.running} .failure=${this.failure}></lm-results>
       </wa-split-panel>
     `;
@@ -237,6 +256,12 @@ export class LmQueryTab extends LitElement {
   }
 
   private cancel = () => this.abort?.abort();
+
+  private showNotice(message: string) {
+    this.notice = message;
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => (this.notice = null), 8000);
+  }
 }
 
 customElements.define('lm-query-tab', LmQueryTab);

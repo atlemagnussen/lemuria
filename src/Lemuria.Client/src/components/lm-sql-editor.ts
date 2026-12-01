@@ -148,6 +148,7 @@ export class LmSqlEditor extends LitElement {
   declare value: string;
 
   private view?: EditorView;
+  private provider = 'sqlserver';
   private language = new Compartment();
   private theme = new Compartment();
   private onTheme = () => this.view?.dispatch({ effects: this.theme.reconfigure(baseTheme(currentTheme() === 'dark')) });
@@ -188,6 +189,7 @@ export class LmSqlEditor extends LitElement {
             keymap.of([
               { key: 'Mod-Enter', run },
               { key: 'F5', run, preventDefault: true },
+              { key: 'Shift-Alt-f', run: () => (void this.format(), true), preventDefault: true },
             ]),
           ),
           basicSetup,
@@ -212,6 +214,7 @@ export class LmSqlEditor extends LitElement {
 
   /** Enable schema-aware completion (tables, views, columns, aliases) for the given provider. */
   setSchema(provider: string, info: SchemaInfo | null) {
+    this.provider = provider;
     const d = dialects[provider] ?? dialects.sqlserver;
     const lang = sql({
       dialect: d.dialect,
@@ -231,6 +234,32 @@ export class LmSqlEditor extends LitElement {
     const sel = state.selection.main;
     if (!sel.empty) return { sql: state.sliceDoc(sel.from, sel.to), startLine: state.doc.lineAt(sel.from).number };
     return { sql: state.doc.toString(), startLine: 1 };
+  }
+
+  /**
+   * Format the selection, or the whole document when nothing is selected. One undo step.
+   * Emits `lm-format-error` when the SQL cannot be parsed. The formatter loads on first use.
+   */
+  async format() {
+    const view = this.view;
+    if (!view) return;
+    const { formatSql } = await import('../sql-format.js');
+    const sel = view.state.selection.main;
+    const [from, to] = sel.empty ? [0, view.state.doc.length] : [sel.from, sel.to];
+    let text: string;
+    try {
+      text = formatSql(view.state.sliceDoc(from, to), this.provider);
+    } catch (e) {
+      const message = `Could not format: ${e instanceof Error ? e.message : String(e)}`;
+      this.dispatchEvent(new CustomEvent('lm-format-error', { detail: message, bubbles: true, composed: true }));
+      return;
+    }
+    view.dispatch({
+      changes: { from, to, insert: text },
+      selection: sel.empty ? EditorSelection.cursor(0) : EditorSelection.range(from, from + text.length),
+      scrollIntoView: true,
+    });
+    view.focus();
   }
 
   /** Highlight and jump to a (1-based) line, e.g. where a query error occurred. */
@@ -266,5 +295,6 @@ declare global {
   }
   interface HTMLElementEventMap {
     'lm-run': CustomEvent<RunDetail>;
+    'lm-format-error': CustomEvent<string>;
   }
 }
