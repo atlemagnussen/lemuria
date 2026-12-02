@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { api, type Connection, type ForeignKey, type ObjectDetails, type SchemaInfo, type SchemaObject } from '../api.js';
 import { emit, store, StoreController } from '../store.js';
+import { confirmAction } from '../confirm-dialog.js';
 
 type Load<T> = { state: 'loading' } | { state: 'ok'; value: T } | { state: 'error'; message: string };
 
@@ -559,11 +560,16 @@ export class LmConnectionTree extends LitElement {
     emit(this, 'lm-open-query', { connectionId, database, sql, run: true });
   }
 
-  private async deleteConnection(c: Connection) {
-    if (!confirm(`Delete connection "${c.name}"?`)) return;
-    await api.deleteConnection(c.id);
-    this.databases.delete(c.id);
-    await store.loadConnections();
+  private deleteConnection(c: Connection) {
+    return confirmAction({
+      label: 'Delete connection',
+      message: `Delete the connection "${c.name}"?`,
+      action: async () => {
+        await api.deleteConnection(c.id);
+        this.databases.delete(c.id);
+        await store.loadConnections();
+      },
+    });
   }
 }
 
