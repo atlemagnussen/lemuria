@@ -108,6 +108,14 @@ export class LmApp extends LitElement {
       background: var(--wa-color-surface-default);
       box-shadow: inset 0 2px 0 var(--wa-color-brand-fill-loud);
     }
+    /* Production tabs: a red tint, and the red top line even when inactive. */
+    .qtab.prod {
+      background: var(--wa-color-danger-fill-quiet);
+      box-shadow: inset 0 2px 0 var(--wa-color-danger-fill-loud);
+    }
+    .qtab.prod.active {
+      color: var(--wa-color-danger-on-quiet);
+    }
     .qtab .close {
       all: unset;
       display: grid;
@@ -195,7 +203,7 @@ export class LmApp extends LitElement {
               this.tabs,
               (t) => t.id,
               (t) => html`
-                <div class="qtab ${t.id === this.activeId ? 'active' : ''}" @click=${() => this.activate(t.id)} @auxclick=${(e: MouseEvent) => e.button === 1 && this.close(t.id)}>
+                <div class="qtab ${t.id === this.activeId ? 'active' : ''} ${store.connection(t.connectionId)?.production ? 'prod' : ''}" @click=${() => this.activate(t.id)} @auxclick=${(e: MouseEvent) => e.button === 1 && this.close(t.id)}>
                   <span class="label">${this.tabTitle(t)}</span>
                   <button class="close" title="Close" @click=${(e: Event) => (e.stopPropagation(), this.close(t.id))}>✕</button>
                 </div>

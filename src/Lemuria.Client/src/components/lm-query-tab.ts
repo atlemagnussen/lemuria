@@ -62,6 +62,10 @@ export class LmQueryTab extends LitElement {
       border-bottom: 1px solid var(--wa-color-surface-border);
       flex: none;
     }
+    .toolbar.prod {
+      background: var(--wa-color-danger-fill-quiet);
+      box-shadow: inset 0 3px 0 var(--wa-color-danger-fill-loud);
+    }
     .toolbar wa-select {
       width: 220px;
     }
@@ -100,8 +104,9 @@ export class LmQueryTab extends LitElement {
   render() {
     const m = this.model;
     const dbIndex = m.database ? this.databases.indexOf(m.database) : -1;
+    const production = !!store.connection(m.connectionId)?.production;
     return html`
-      <div class="toolbar">
+      <div class="toolbar ${production ? 'prod' : ''}">
         <wa-button size="small" variant="brand" ?loading=${this.running} ?disabled=${!m.connectionId} @click=${() => this.run(this.editor.getRunTarget())}>
           <wa-icon slot="start" name="play"></wa-icon>Run
         </wa-button>
@@ -117,7 +122,7 @@ export class LmQueryTab extends LitElement {
           value=${m.connectionId ?? ''}
           @change=${(e: Event) => this.setConnection((e.target as HTMLSelectElement).value || null)}
         >
-          ${store.connections.map((c) => html`<wa-option value=${c.id}>${c.name}</wa-option>`)}
+          ${store.connections.map((c) => html`<wa-option value=${c.id}>${c.group ? `${c.group} / ` : ''}${c.name}</wa-option>`)}
         </wa-select>
         <wa-select
           size="small"
@@ -128,6 +133,7 @@ export class LmQueryTab extends LitElement {
         >
           ${this.databases.map((d, i) => html`<wa-option value=${String(i)}>${d}</wa-option>`)}
         </wa-select>
+        ${production ? html`<wa-badge variant="danger">PRODUCTION</wa-badge>` : nothing}
         ${this.notice ? html`<span class="notice" title=${this.notice}>${this.notice}</span>` : nothing}
         <span class="hint">Ctrl+Enter / F5 to run · Ctrl+Space for suggestions · Shift+Alt+F to format</span>
       </div>

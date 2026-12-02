@@ -9,6 +9,10 @@ export type AuthType = 'sql' | 'entra' | 'entra-sp';
 export interface Connection {
   id: string;
   name: string;
+  /** Folder in the connection tree (e.g. "Dev", "Prod"). null = no group. */
+  group: string | null;
+  /** Production database: marked red in the tree and on its query tabs. */
+  production: boolean;
   provider: string;
   host: string;
   port: number | null;
@@ -23,6 +27,8 @@ export interface Connection {
 export interface ConnectionInput {
   id?: string | null;
   name: string;
+  group: string | null;
+  production: boolean;
   provider: string;
   host: string;
   port: number | null;

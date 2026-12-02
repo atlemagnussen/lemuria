@@ -47,6 +47,8 @@ public sealed class ConnectionStore
             }
 
             profile.Name = input.Name.Trim();
+            profile.Group = string.IsNullOrWhiteSpace(input.Group) ? null : input.Group.Trim();
+            profile.Production = input.Production;
             profile.Provider = input.Provider;
             profile.Host = input.Host.Trim();
             profile.Port = input.Port;

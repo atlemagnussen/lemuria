@@ -17,6 +17,10 @@ public sealed class ConnectionProfile
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
+    /// <summary>Folder in the connection tree, e.g. "Dev" or "Prod". Null = no group.</summary>
+    public string? Group { get; set; }
+    /// <summary>Production database: the UI marks its tree node and query tabs in red.</summary>
+    public bool Production { get; set; }
     /// <summary>Provider key, e.g. "sqlserver" (later "postgres").</summary>
     public string Provider { get; set; } = "sqlserver";
     public string Host { get; set; } = "";
@@ -34,6 +38,8 @@ public sealed class ConnectionProfile
 public sealed record ConnectionDto(
     Guid Id,
     string Name,
+    string? Group,
+    bool Production,
     string Provider,
     string Host,
     int? Port,
@@ -45,7 +51,7 @@ public sealed record ConnectionDto(
     bool TrustServerCertificate)
 {
     public static ConnectionDto From(ConnectionProfile p) => new(
-        p.Id, p.Name, p.Provider, p.Host, p.Port, p.Database, p.AuthType, p.Username,
+        p.Id, p.Name, p.Group, p.Production, p.Provider, p.Host, p.Port, p.Database, p.AuthType, p.Username,
         !string.IsNullOrEmpty(p.ProtectedPassword), p.Encrypt, p.TrustServerCertificate);
 }
 
@@ -53,6 +59,8 @@ public sealed record ConnectionDto(
 public sealed record ConnectionInput(
     Guid? Id,
     string Name,
+    string? Group,
+    bool Production,
     string Provider,
     string Host,
     int? Port,

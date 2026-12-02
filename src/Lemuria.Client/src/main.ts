@@ -2,6 +2,7 @@ import '@awesome.me/webawesome/dist/styles/webawesome.css';
 import './styles/app.css';
 
 // Web Awesome components are cherry-picked so the bundle only includes what we use.
+import '@awesome.me/webawesome/dist/components/badge/badge.js';
 import '@awesome.me/webawesome/dist/components/button/button.js';
 import '@awesome.me/webawesome/dist/components/callout/callout.js';
 import '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';

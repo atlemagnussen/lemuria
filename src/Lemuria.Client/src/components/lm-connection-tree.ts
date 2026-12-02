@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import { api, type Connection, type ForeignKey, type ObjectDetails, type SchemaInfo, type SchemaObject } from '../api.js';
 import { emit, store, StoreController } from '../store.js';
 import { confirmAction } from '../confirm-dialog.js';
@@ -169,6 +170,9 @@ export class LmConnectionTree extends LitElement {
       min-width: 0;
       width: auto;
     }
+    .node wa-icon.prod {
+      color: var(--wa-color-danger-fill-loud);
+    }
     wa-icon[data-spin] {
       animation: spin 1s linear infinite;
     }
@@ -210,9 +214,38 @@ export class LmConnectionTree extends LitElement {
               No connections yet.<br /><br />
               <wa-button size="small" variant="brand" @click=${() => emit(this, 'lm-edit-connection', { connectionId: null })}>Add connection</wa-button>
             </div>`
-          : html`<wa-tree selection="leaf">${connections.map((c) => this.renderConnection(c))}</wa-tree>`}
+          : html`<wa-tree selection="leaf">${this.renderGroups(connections)}</wa-tree>`}
       </div>
     `;
+  }
+
+  /**
+   * Groups (e.g. Dev, Prod) start collapsed, so you open the one you mean on purpose.
+   * Ungrouped connections go in "No group", last. With no groups at all the list stays flat.
+   */
+  private renderGroups(connections: Connection[]) {
+    if (!connections.some((c) => c.group)) return connections.map((c) => this.renderConnection(c));
+    const groups = new Map<string | null, Connection[]>();
+    for (const c of connections) {
+      let list = groups.get(c.group);
+      if (!list) groups.set(c.group, (list = []));
+      list.push(c);
+    }
+    const names = [...groups.keys()].sort((a, b) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)));
+    return repeat(
+      names,
+      (name) => name ?? '',
+      (name) => html`
+        <wa-tree-item>
+          <div class="node">
+            <wa-icon name=${name === null ? 'folder-minus' : 'folder'}></wa-icon>
+            <span class="text">${name ?? 'No group'}</span>
+            <span class="meta">${groups.get(name)!.length}</span>
+          </div>
+          ${repeat(groups.get(name)!, (c) => c.id, (c) => this.renderConnection(c))}
+        </wa-tree-item>
+      `,
+    );
   }
 
   private renderConnection(c: Connection) {
@@ -220,8 +253,8 @@ export class LmConnectionTree extends LitElement {
     return html`
       <wa-tree-item ?lazy=${!dbs} @wa-lazy-load=${(e: Event) => this.onLazy(e, () => this.loadDatabases(c.id))}>
         <div class="node" @dblclick=${(e: Event) => this.openQuery(e, c.id, c.database)}>
-          <wa-icon name="server"></wa-icon>
-          <span class="text" title="${c.host}">${c.name}</span>
+          <wa-icon name="server" class=${c.production ? 'prod' : ''}></wa-icon>
+          <span class="text" title="${c.host}${c.production ? ' (production)' : ''}">${c.name}</span>
           <span class="actions">
             <wa-button size="small" appearance="plain" title="New query" @click=${(e: Event) => this.openQuery(e, c.id, c.database)}>
               <wa-icon name="file-circle-plus" label="New query"></wa-icon>

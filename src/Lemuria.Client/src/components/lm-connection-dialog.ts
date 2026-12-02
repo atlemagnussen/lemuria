@@ -7,6 +7,8 @@ type TestState = { kind: 'idle' } | { kind: 'testing' } | { kind: 'ok'; version?
 const blank = (): ConnectionInput => ({
   id: null,
   name: '',
+  group: null,
+  production: false,
   provider: 'sqlserver',
   host: 'localhost',
   port: null,
@@ -31,6 +33,11 @@ const authFields: Record<AuthType, { username: string; password?: string }> = {
   'entra-sp': { username: 'Application (client) ID', password: 'Client secret' },
 };
 
+/** Group select values. Real groups get a prefix, so no group name can clash with the two special values. */
+const NO_GROUP = 'none';
+const NEW_GROUP = 'new';
+const groupValue = (g: string) => `g:${g}`;
+
 const defaultPorts: Record<string, string> = { sqlserver: '1433', postgres: '5432' };
 
 /** Create / edit a connection. Open with `edit(connection | null)`. */
@@ -42,6 +49,7 @@ export class LmConnectionDialog extends LitElement {
     test: { state: true },
     saving: { state: true },
     error: { state: true },
+    newGroup: { state: true },
   };
 
   declare open: boolean;
@@ -50,6 +58,8 @@ export class LmConnectionDialog extends LitElement {
   declare test: TestState;
   declare saving: boolean;
   declare error: string | null;
+  /** True while the user types a new group name instead of picking one. */
+  declare newGroup: boolean;
 
   constructor() {
     super();
@@ -59,6 +69,7 @@ export class LmConnectionDialog extends LitElement {
     this.test = { kind: 'idle' };
     this.saving = false;
     this.error = null;
+    this.newGroup = false;
   }
 
   static styles = css`
@@ -103,6 +114,7 @@ export class LmConnectionDialog extends LitElement {
     this.form = connection ? { ...connection, password: null } : blank();
     this.test = { kind: 'idle' };
     this.error = null;
+    this.newGroup = false;
     this.open = true;
   }
 
@@ -114,6 +126,10 @@ export class LmConnectionDialog extends LitElement {
       <wa-dialog label=${isEdit ? `Edit connection` : 'New connection'} ?open=${this.open} @wa-after-hide=${this.onHide} style="--width: 34rem">
         <form id="form" @submit=${this.save} @input=${() => (this.test = { kind: 'idle' })}>
           <wa-input class="full" label="Name" required .value=${f.name} @input=${this.bind('name')} autofocus></wa-input>
+          ${this.renderGroup()}
+          <wa-checkbox class="full" ?checked=${f.production} hint="Marks the connection and its query tabs in red." @change=${this.bindCheck('production')}
+            >Production</wa-checkbox
+          >
           <wa-select class="full" label="Type" .value=${f.provider} @change=${this.setProvider}>
             <wa-option value="sqlserver">SQL Server</wa-option>
             <wa-option value="postgres">PostgreSQL</wa-option>
@@ -173,6 +189,37 @@ export class LmConnectionDialog extends LitElement {
     `;
   }
 
+  /** Pick an existing group, or "New group…" to type a name. A group exists while a connection uses it. */
+  private renderGroup() {
+    const groups = [...new Set(store.connections.map((c) => c.group).filter((g): g is string => !!g))].sort((a, b) => a.localeCompare(b));
+    if (this.newGroup)
+      return html`<wa-input
+        class="full"
+        label="Group"
+        placeholder="e.g. Dev, Prod"
+        hint="Connections with the same group show in one folder."
+        with-clear
+        .value=${this.form.group ?? ''}
+        @input=${this.bind('group')}
+        @wa-clear=${() => (this.newGroup = false)}
+      ></wa-input>`;
+    return html`<wa-select class="full" label="Group" .value=${this.form.group ? groupValue(this.form.group) : NO_GROUP} @change=${this.setGroup}>
+      <wa-option value=${NO_GROUP}>(No group)</wa-option>
+      ${groups.map((g) => html`<wa-option value=${groupValue(g)}>${g}</wa-option>`)}
+      <wa-divider></wa-divider>
+      <wa-option value=${NEW_GROUP}>New group…</wa-option>
+    </wa-select>`;
+  }
+
+  private setGroup = (e: Event) => {
+    const value = (e.target as HTMLSelectElement).value;
+    if (value === NEW_GROUP) {
+      this.newGroup = true;
+      this.form = { ...this.form, group: null };
+      this.updateComplete.then(() => this.shadowRoot?.querySelector<HTMLElement>('wa-input[label="Group"]')?.focus());
+    } else this.form = { ...this.form, group: value === NO_GROUP ? null : value.slice(2) };
+  };
+
   private renderTest() {
     switch (this.test.kind) {
       case 'ok':
@@ -186,7 +233,7 @@ export class LmConnectionDialog extends LitElement {
 
   private bind = (key: keyof ConnectionInput) => (e: Event) => {
     const value = (e.target as HTMLInputElement).value;
-    this.form = { ...this.form, [key]: key === 'database' && !value ? null : value };
+    this.form = { ...this.form, [key]: (key === 'database' || key === 'group') && !value ? null : value };
   };
 
   private setProvider = (e: Event) => {
@@ -209,7 +256,7 @@ export class LmConnectionDialog extends LitElement {
     this.test = { kind: 'idle' };
   };
 
-  private bindCheck =(key: 'encrypt' | 'trustServerCertificate') => (e: Event) => {
+  private bindCheck = (key: 'encrypt' | 'trustServerCertificate' | 'production') => (e: Event) => {
     this.form = { ...this.form, [key]: (e.target as HTMLInputElement).checked };
   };
 
