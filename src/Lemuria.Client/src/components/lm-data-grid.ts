@@ -6,6 +6,12 @@ export interface GridColumn {
   type: string;
 }
 
+interface MenuItem {
+  label: string;
+  shortcut?: string;
+  run: () => void;
+}
+
 interface CellPos {
   r: number; // view row index (after sorting)
   c: number;
@@ -25,6 +31,7 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
  * - Cell range selection (click / shift-click / drag / keyboard), Ctrl+C copies TSV,
  *   Ctrl+Shift+C copies with headers, click header to sort, drag header edge to resize,
  *   double-click header edge to auto-fit.
+ * - Right-click (or Shift+F10 / the Menu key) opens a context menu with the copy actions.
  */
 export class LmDataGrid extends LitElement {
   static properties = {
@@ -50,6 +57,14 @@ export class LmDataGrid extends LitElement {
   private gutterWidth = GUTTER_MIN;
   private frame = 0;
   private resizeObserver = new ResizeObserver(() => this.schedulePaint(true));
+  private menu!: HTMLDivElement;
+
+  /** Context menu entries. Add new actions here. */
+  private menuItems: MenuItem[] = [
+    { label: 'Copy', shortcut: 'Ctrl+C', run: () => this.copySelection() },
+    { label: 'Copy with headers', shortcut: 'Ctrl+Shift+C', run: () => this.copySelection(true) },
+    { label: 'Select all', shortcut: 'Ctrl+A', run: () => this.selectAll() },
+  ];
 
   constructor() {
     super();
@@ -179,6 +194,39 @@ export class LmDataGrid extends LitElement {
     .row .cell.gutter.sel {
       color: var(--wa-color-text-normal);
     }
+    /* Popover: shown in the top layer, so the split panels and contain: strict cannot clip it. */
+    .menu {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+      min-width: 200px;
+      padding: 4px;
+      border: 1px solid var(--wa-color-surface-border);
+      border-radius: var(--wa-border-radius-m);
+      background: var(--wa-color-surface-raised);
+      color: var(--wa-color-text-normal);
+      box-shadow: var(--wa-shadow-l);
+      font-family: var(--wa-font-family-body);
+      font-size: var(--wa-font-size-s);
+    }
+    .menu button {
+      all: unset;
+      box-sizing: border-box;
+      display: flex;
+      gap: 24px;
+      width: 100%;
+      padding: 4px 10px;
+      border-radius: var(--wa-border-radius-s);
+      cursor: default;
+    }
+    .menu button:hover,
+    .menu button:focus-visible {
+      background: var(--wa-color-brand-fill-quiet);
+    }
+    .menu .shortcut {
+      margin-left: auto;
+      color: var(--wa-color-text-quiet);
+    }
     .empty {
       padding: 12px;
       color: var(--wa-color-text-quiet);
@@ -189,7 +237,7 @@ export class LmDataGrid extends LitElement {
   render() {
     const cols = this.columns ?? [];
     return html`
-      <div class="viewport" tabindex="0" @scroll=${() => this.schedulePaint()} @keydown=${this.onKeyDown}>
+      <div class="viewport" tabindex="0" @scroll=${this.onScroll} @keydown=${this.onKeyDown} @contextmenu=${this.onContextMenu}>
         <div class="header">
           <div class="hcell gutter" title="Select all" @click=${this.selectAll}></div>
           ${cols.map(
@@ -213,12 +261,20 @@ export class LmDataGrid extends LitElement {
         <div class="canvas" @pointerdown=${this.onPointerDown}></div>
         ${cols.length === 0 ? html`<div class="empty">No columns</div>` : null}
       </div>
+      <div class="menu" popover="manual" role="menu" @keydown=${this.onMenuKeyDown}>
+        ${this.menuItems.map(
+          (item) => html`<button role="menuitem" @click=${() => this.runMenuItem(item)}>
+            <span>${item.label}</span>${item.shortcut ? html`<span class="shortcut">${item.shortcut}</span>` : null}
+          </button>`,
+        )}
+      </div>
     `;
   }
 
   firstUpdated() {
     this.viewport = this.renderRoot.querySelector('.viewport')!;
     this.canvas = this.renderRoot.querySelector('.canvas')!;
+    this.menu = this.renderRoot.querySelector('.menu')!;
     this.resizeObserver.observe(this.viewport);
   }
 
@@ -226,6 +282,7 @@ export class LmDataGrid extends LitElement {
     super.disconnectedCallback();
     this.resizeObserver.disconnect();
     cancelAnimationFrame(this.frame);
+    this.closeMenu(false);
   }
 
   willUpdate(changed: PropertyValues<this>) {
@@ -482,6 +539,106 @@ export class LmDataGrid extends LitElement {
     window.addEventListener('pointerup', up);
   };
 
+  // ---- Context menu --------------------------------------------------------------
+
+  /** Right-click outside the selection selects the clicked cell (or row, on the gutter) first, like a spreadsheet. */
+  private onContextMenu = (e: MouseEvent) => {
+    if (!(e.target as Element).closest('.canvas') || this.rows.length === 0) return;
+    e.preventDefault();
+    const pos = this.cellAt(e.clientX, e.clientY);
+    const onGutter = e.clientX - this.viewport.getBoundingClientRect().left < this.gutterWidth;
+    const range = this.selectionRange();
+    const inside = range && pos.r >= range.r1 && pos.r <= range.r2 && (onGutter || (pos.c >= range.c1 && pos.c <= range.c2));
+    if (!inside) {
+      if (onGutter) {
+        this.anchor = { r: pos.r, c: 0 };
+        this.focusCell = { r: pos.r, c: this.columns.length - 1 };
+      } else this.anchor = this.focusCell = pos;
+      this.schedulePaint();
+    }
+    this.viewport.focus({ preventScroll: true });
+    this.openMenu(e.clientX, e.clientY);
+  };
+
+  private openMenu(x: number, y: number) {
+    this.menu.style.left = `${x}px`;
+    this.menu.style.top = `${y}px`;
+    if (!this.menu.matches(':popover-open')) this.menu.showPopover();
+    // Keep it on screen: flip left/up when it would overflow the window.
+    const { width, height } = this.menu.getBoundingClientRect();
+    if (x + width > window.innerWidth) this.menu.style.left = `${Math.max(0, x - width)}px`;
+    if (y + height > window.innerHeight) this.menu.style.top = `${Math.max(0, y - height)}px`;
+    this.menu.querySelector('button')?.focus();
+    window.addEventListener('pointerdown', this.onOutsidePointer, true);
+    window.addEventListener('blur', this.onWindowBlur);
+  }
+
+  private closeMenu(refocus = true) {
+    window.removeEventListener('pointerdown', this.onOutsidePointer, true);
+    window.removeEventListener('blur', this.onWindowBlur);
+    if (!this.menu?.matches(':popover-open')) return;
+    this.menu.hidePopover();
+    if (refocus) this.viewport.focus({ preventScroll: true });
+  }
+
+  private runMenuItem(item: MenuItem) {
+    this.closeMenu();
+    item.run();
+  }
+
+  private onOutsidePointer = (e: PointerEvent) => {
+    if (!e.composedPath().includes(this.menu)) this.closeMenu(false);
+  };
+
+  private onWindowBlur = () => this.closeMenu(false);
+
+  private onScroll = () => {
+    this.closeMenu(false);
+    this.schedulePaint();
+  };
+
+  private onMenuKeyDown = (e: KeyboardEvent) => {
+    const buttons = [...this.menu.querySelectorAll('button')];
+    const i = buttons.indexOf(this.shadowRoot!.activeElement as HTMLButtonElement);
+    switch (e.key) {
+      case 'Escape':
+      case 'Tab':
+        this.closeMenu();
+        break;
+      case 'ArrowDown':
+        buttons[(i + 1) % buttons.length].focus();
+        break;
+      case 'ArrowUp':
+        buttons[(i - 1 + buttons.length) % buttons.length].focus();
+        break;
+      case 'Home':
+        buttons[0].focus();
+        break;
+      case 'End':
+        buttons[buttons.length - 1].focus();
+        break;
+      default:
+        return; // Enter/Space click the focused button
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  /** Shift+F10 / Menu key: open the menu at the focused cell. */
+  private openMenuAtFocus() {
+    const pos = this.focusCell ?? { r: 0, c: 0 };
+    if (!this.focusCell) this.anchor = this.focusCell = pos;
+    this.scrollCellIntoView(pos);
+    this.schedulePaint();
+    // Open after the scroll event of scrollCellIntoView, which would close the menu again.
+    requestAnimationFrame(() => {
+      const rect = this.canvas.getBoundingClientRect();
+      let x = rect.left + this.gutterWidth;
+      for (let c = 0; c < pos.c; c++) x += this.widths[c];
+      this.openMenu(x + 8, rect.top + (pos.r + 1) * this.rowHeight);
+    });
+  }
+
   private selectAll = () => {
     if (!this.rows.length || !this.columns.length) return;
     this.anchor = { r: 0, c: 0 };
@@ -504,6 +661,11 @@ export class LmDataGrid extends LitElement {
     if (mod && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       this.copySelection(e.shiftKey);
+      return;
+    }
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      if (this.rows.length) this.openMenuAtFocus();
       return;
     }
     if (mod && e.key.toLowerCase() === 'a') {
