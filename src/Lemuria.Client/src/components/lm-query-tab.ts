@@ -10,6 +10,11 @@ export interface QueryTabModel {
   connectionId: string | null;
   database: string | null;
   sql: string;
+  /**
+   * Production connections are read-only unless this is on. Per tab, off when the tab's connection changes,
+   * and never saved, so a reload is read-only again.
+   */
+  allowWrites?: boolean;
   /** Run once the editor is ready (used by "Select top 1000"). */
   runOnOpen?: boolean;
 }
@@ -62,6 +67,9 @@ export class LmQueryTab extends LitElement {
       border-bottom: 1px solid var(--wa-color-surface-border);
       flex: none;
     }
+    .toolbar.prod.writes {
+      background: var(--wa-color-danger-fill-normal);
+    }
     .toolbar.prod {
       background: var(--wa-color-danger-fill-quiet);
       box-shadow: inset 0 3px 0 var(--wa-color-danger-fill-loud);
@@ -106,7 +114,7 @@ export class LmQueryTab extends LitElement {
     const dbIndex = m.database ? this.databases.indexOf(m.database) : -1;
     const production = !!store.connection(m.connectionId)?.production;
     return html`
-      <div class="toolbar ${production ? 'prod' : ''}">
+      <div class="toolbar ${production ? 'prod' : ''} ${production && m.allowWrites ? 'writes' : ''}">
         <wa-button size="small" variant="brand" ?loading=${this.running} ?disabled=${!m.connectionId} @click=${() => this.run(this.editor.getRunTarget())}>
           <wa-icon slot="start" name="play"></wa-icon>Run
         </wa-button>
@@ -133,7 +141,16 @@ export class LmQueryTab extends LitElement {
         >
           ${this.databases.map((d, i) => html`<wa-option value=${String(i)}>${d}</wa-option>`)}
         </wa-select>
-        ${production ? html`<wa-badge variant="danger">PRODUCTION</wa-badge>` : nothing}
+        ${production
+          ? html`<wa-badge variant="danger">PRODUCTION</wa-badge>
+              <wa-switch
+                size="small"
+                title="Production is read-only: queries that can change data or schema are blocked."
+                ?checked=${!!m.allowWrites}
+                @change=${(e: Event) => this.setAllowWrites((e.target as HTMLInputElement).checked)}
+                >Allow writes</wa-switch
+              >`
+          : nothing}
         ${this.notice ? html`<span class="notice" title=${this.notice}>${this.notice}</span>` : nothing}
         <span class="hint">Ctrl+Enter / F5 to run · Ctrl+Space for suggestions · Shift+Alt+F to format</span>
       </div>
@@ -193,10 +210,16 @@ export class LmQueryTab extends LitElement {
     if (id === this.model.connectionId) return;
     this.model.connectionId = id;
     this.model.database = store.connection(id)?.database ?? null;
+    this.model.allowWrites = false;
     this.databases = [];
     this.changed();
     this.loadDatabases();
     this.loadSchema();
+  }
+
+  private setAllowWrites(on: boolean) {
+    this.model.allowWrites = on;
+    this.changed();
   }
 
   private setDatabase(db: string | null) {
@@ -249,7 +272,7 @@ export class LmQueryTab extends LitElement {
     this.failure = null;
     this.response = null;
     try {
-      const res = await api.query(connectionId, database, target.sql, this.abort.signal);
+      const res = await api.query(connectionId, database, target.sql, !!this.model.allowWrites, this.abort.signal);
       this.response = res;
       if (res.error?.line) this.editor.markError(target.startLine + res.error.line - 1);
     } catch (e) {

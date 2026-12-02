@@ -173,6 +173,13 @@ export class LmConnectionTree extends LitElement {
     .node wa-icon.prod {
       color: var(--wa-color-danger-fill-loud);
     }
+    .online {
+      flex: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--wa-color-success-fill-loud);
+    }
     wa-icon[data-spin] {
       animation: spin 1s linear infinite;
     }
@@ -255,6 +262,7 @@ export class LmConnectionTree extends LitElement {
         <div class="node" @dblclick=${(e: Event) => this.openQuery(e, c.id, c.database)}>
           <wa-icon name="server" class=${c.production ? 'prod' : ''}></wa-icon>
           <span class="text" title="${c.host}${c.production ? ' (production)' : ''}">${c.name}</span>
+          ${store.connected.has(c.id) ? html`<span class="online" title="Connected"></span>` : nothing}
           <span class="actions">
             <wa-button size="small" appearance="plain" title="New query" @click=${(e: Event) => this.openQuery(e, c.id, c.database)}>
               <wa-icon name="file-circle-plus" label="New query"></wa-icon>
@@ -262,6 +270,11 @@ export class LmConnectionTree extends LitElement {
             <wa-button size="small" appearance="plain" title="Refresh" @click=${(e: Event) => this.refresh(e, c.id)}>
               <wa-icon name="arrows-rotate" label="Refresh"></wa-icon>
             </wa-button>
+            ${store.connected.has(c.id)
+              ? html`<wa-button size="small" appearance="plain" title="Disconnect" @click=${(e: Event) => this.disconnect(e, c.id)}>
+                  <wa-icon name="plug-circle-xmark" label="Disconnect"></wa-icon>
+                </wa-button>`
+              : nothing}
             <wa-button size="small" appearance="plain" title="Edit" @click=${(e: Event) => this.stop(e, () => emit(this, 'lm-edit-connection', { connectionId: c.id }))}>
               <wa-icon name="pen" label="Edit"></wa-icon>
             </wa-button>
@@ -569,10 +582,24 @@ export class LmConnectionTree extends LitElement {
 
   private refresh(e: Event, connectionId: string) {
     e.stopPropagation();
+    this.forget(connectionId);
+    store.invalidateSchema(connectionId);
+  }
+
+  /** Close the server sessions and collapse the connection: expanding it again reconnects. */
+  private async disconnect(e: Event, connectionId: string) {
+    e.stopPropagation();
+    const item = (e.currentTarget as HTMLElement).closest('wa-tree-item') as (HTMLElement & { expanded: boolean }) | null;
+    if (item) item.expanded = false;
+    this.forget(connectionId);
+    await store.disconnect(connectionId);
+  }
+
+  /** Drop everything loaded below a connection node. */
+  private forget(connectionId: string) {
     this.databases.delete(connectionId);
     for (const map of [this.schemas, this.details]) for (const k of [...map.keys()]) if (k.startsWith(connectionId)) map.delete(k);
     for (const k of [...this.expanded]) if (k.startsWith(connectionId)) this.expanded.delete(k);
-    store.invalidateSchema(connectionId);
     this.requestUpdate();
   }
 

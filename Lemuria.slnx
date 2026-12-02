@@ -2,4 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Lemuria.Server/Lemuria.Server.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lemuria.Server.Tests/Lemuria.Server.Tests.csproj" />
+  </Folder>
 </Solution>

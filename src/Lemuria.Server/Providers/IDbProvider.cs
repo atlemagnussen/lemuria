@@ -22,6 +22,15 @@ public interface IDbProvider
     /// </summary>
     string? CatalogDatabase => null;
 
+    /// <summary>Close the idle pooled sessions for this connection string (Disconnect).</summary>
+    void ClearPool(ResolvedConnection connection);
+
+    /// <summary>
+    /// SQL that makes the session read-only, enforced by the server. Run before a read-only query, on top of
+    /// WriteGuard. The pool resets the session when the connection is returned. Null = the engine has none.
+    /// </summary>
+    string? ReadOnlySessionSql => null;
+
     Task<IReadOnlyList<string>> GetDatabasesAsync(DbConnection open, CancellationToken ct);
 
     /// <summary>All tables/views with columns and outgoing foreign keys. Loaded once per database (tree + autocomplete).</summary>

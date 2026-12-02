@@ -110,6 +110,8 @@ export interface QueryResponse {
   recordsAffected: number;
   elapsedMs: number;
   error: QueryError | null;
+  /** The query reached the server (false: could not connect, or blocked before connecting). */
+  connected: boolean;
 }
 
 export class ApiError extends Error {
@@ -149,6 +151,19 @@ export function setSignInHandler(handler: (req: SignInRequest) => Promise<void>)
 function signIn(req: SignInRequest) {
   pendingSignIn ??= signInHandler!(req).finally(() => (pendingSignIn = null));
   return pendingSignIn;
+}
+
+/** Told when a request reached a saved connection's server (store marks it connected). Set by the store. */
+let connectionUsedHandler: ((connectionId: string) => void) | null = null;
+
+export function onConnectionUsed(handler: (connectionId: string) => void) {
+  connectionUsedHandler = handler;
+}
+
+async function used<T>(connectionId: string, p: Promise<T>): Promise<T> {
+  const value = await p;
+  connectionUsedHandler?.(connectionId);
+  return value;
 }
 
 async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -192,20 +207,32 @@ export const api = {
   deleteConnection: (id: string) => request<void>('DELETE', `/api/connections/${id}`),
   testConnection: (c: ConnectionInput) =>
     request<{ ok: boolean; serverVersion?: string; error?: string }>('POST', '/api/connections/test', c),
-  databases: (id: string) => request<string[]>('GET', `/api/connections/${id}/databases`),
+  /** Close the server sessions of a connection. The next request opens new ones. */
+  disconnect: (id: string) => request<void>('POST', `/api/connections/${id}/disconnect`),
+  databases: (id: string) => used(id, request<string[]>('GET', `/api/connections/${id}/databases`)),
   schema: (id: string, database: string | null) =>
-    request<SchemaInfo>(
-      'GET',
-      `/api/connections/${id}/schema${database ? `?database=${encodeURIComponent(database)}` : ''}`,
+    used(
+      id,
+      request<SchemaInfo>(
+        'GET',
+        `/api/connections/${id}/schema${database ? `?database=${encodeURIComponent(database)}` : ''}`,
+      ),
     ),
   objectDetails: (id: string, database: string, schema: string, name: string) =>
-    request<ObjectDetails>(
-      'GET',
-      `/api/connections/${id}/object-details?${new URLSearchParams({ database, schema, name })}`,
+    used(
+      id,
+      request<ObjectDetails>(
+        'GET',
+        `/api/connections/${id}/object-details?${new URLSearchParams({ database, schema, name })}`,
+      ),
     ),
   startDeviceCode: (req: SignInRequest) => send<DeviceCodeFlow>('POST', '/api/entra/device-code', req),
   deviceCode: (id: string) => send<DeviceCodeFlow>('GET', `/api/entra/device-code/${id}`),
   cancelDeviceCode: (id: string) => send<void>('DELETE', `/api/entra/device-code/${id}`),
-  query: (connectionId: string, database: string | null, sql: string, signal?: AbortSignal) =>
-    request<QueryResponse>('POST', '/api/query', { connectionId, database, sql }, signal),
+  /** allowWrites only matters on production connections, which are read-only without it. */
+  query: async (connectionId: string, database: string | null, sql: string, allowWrites: boolean, signal?: AbortSignal) => {
+    const res = await request<QueryResponse>('POST', '/api/query', { connectionId, database, sql, allowWrites }, signal);
+    if (res.connected) connectionUsedHandler?.(connectionId);
+    return res;
+  },
 };

@@ -28,16 +28,26 @@ public static class Endpoints
             return Results.Ok(ConnectionDto.From(saved));
         });
 
-        connections.MapPut("/{id:guid}", async (Guid id, ConnectionInput input, ConnectionStore store, CancellationToken ct) =>
+        connections.MapPut("/{id:guid}", async (Guid id, ConnectionInput input, ConnectionStore store, QueryService query, CancellationToken ct) =>
         {
             if (Validate(input) is { } problem) return problem;
             if (await store.GetAsync(id, ct) is null) return Results.NotFound();
+            query.Disconnect(id); // sessions opened with the old settings
             var saved = await store.SaveAsync(input with { Id = id }, ct);
             return Results.Ok(ConnectionDto.From(saved));
         });
 
-        connections.MapDelete("/{id:guid}", async (Guid id, ConnectionStore store, CancellationToken ct) =>
-            await store.DeleteAsync(id, ct) ? Results.NoContent() : Results.NotFound());
+        connections.MapDelete("/{id:guid}", async (Guid id, ConnectionStore store, QueryService query, CancellationToken ct) =>
+        {
+            query.Disconnect(id);
+            return await store.DeleteAsync(id, ct) ? Results.NoContent() : Results.NotFound();
+        });
+
+        connections.MapPost("/{id:guid}/disconnect", (Guid id, QueryService query) =>
+        {
+            query.Disconnect(id);
+            return Results.NoContent();
+        });
 
         connections.MapPost("/test", async (ConnectionInput input, ConnectionStore store, QueryService query, CancellationToken ct) =>
         {
@@ -93,7 +103,7 @@ public static class Endpoints
             catch (DbException ex)
             {
                 // Connection-level failures (login failed, server unreachable, ...)
-                return Results.Ok(new QueryResponse([], [], 0, 0, new QueryError(ex.Message, null, null)));
+                return Results.Ok(new QueryResponse([], [], 0, 0, new QueryError(ex.Message, null, null), Connected: false));
             }
         });
     }

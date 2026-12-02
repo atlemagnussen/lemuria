@@ -42,6 +42,12 @@ public sealed partial class SqlServerProvider(EntraTokenService entra) : IDbProv
         }
     }
 
+    public void ClearPool(ResolvedConnection c)
+    {
+        using var conn = (SqlConnection)CreateConnection(c);
+        SqlConnection.ClearPool(conn);
+    }
+
     public Exception? MapOpenError(ResolvedConnection c, Exception ex) =>
         AuthTypes.IsEntra(c.AuthType) ? entra.TakeFailure(c) : null;
 

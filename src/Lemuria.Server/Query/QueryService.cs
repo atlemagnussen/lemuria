@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
@@ -8,7 +9,8 @@ using Lemuria.Server.Providers;
 
 namespace Lemuria.Server.Query;
 
-public sealed record QueryRequest(Guid ConnectionId, string? Database, string Sql, int? MaxRows);
+/// <summary>AllowWrites: only read on production connections, which are read-only unless the tab allows writes.</summary>
+public sealed record QueryRequest(Guid ConnectionId, string? Database, string Sql, int? MaxRows, bool AllowWrites = false);
 
 public sealed record ColumnInfo(string Name, string Type);
 
@@ -19,13 +21,20 @@ public sealed record QueryResponse(
     IReadOnlyList<string> Messages,
     int RecordsAffected,
     long ElapsedMs,
-    QueryError? Error);
+    QueryError? Error,
+    bool Connected = true);
 
 /// <summary>Opens connections via the provider and runs scripts using plain ADO.NET.</summary>
 public sealed class QueryService(ConnectionStore store, ProviderRegistry providers, IConfiguration config)
 {
     private const long MaxSafeJsInteger = 9_007_199_254_740_991;
     private const int MaxBinaryBytesShown = 512;
+
+    /// <summary>
+    /// Every connection string a saved connection has opened, per database (each one is its own driver pool),
+    /// so Disconnect can close them all.
+    /// </summary>
+    private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, ResolvedConnection>> _opened = new();
 
     public async Task<(IDbProvider Provider, DbConnection Connection)> OpenAsync(
         ResolvedConnection resolved, CancellationToken ct)
@@ -50,7 +59,25 @@ public sealed class QueryService(ConnectionStore store, ProviderRegistry provide
     {
         var profile = await store.GetAsync(connectionId, ct)
                       ?? throw new KeyNotFoundException($"Connection {connectionId} not found.");
-        return await OpenAsync(store.Resolve(profile, string.IsNullOrWhiteSpace(database) ? null : database), ct);
+        return await OpenAsync(profile, string.IsNullOrWhiteSpace(database) ? null : database, ct);
+    }
+
+    private Task<(IDbProvider Provider, DbConnection Connection)> OpenAsync(ConnectionProfile profile, string? database, CancellationToken ct)
+    {
+        var resolved = store.Resolve(profile, database);
+        _opened.GetOrAdd(profile.Id, _ => new())[database ?? ""] = resolved;
+        return OpenAsync(resolved, ct);
+    }
+
+    /// <summary>
+    /// Close the server sessions of a saved connection: clears its driver pools. Connections in use by a
+    /// running query are closed when that query ends. The next request opens a new session.
+    /// </summary>
+    public void Disconnect(Guid connectionId)
+    {
+        if (!_opened.TryRemove(connectionId, out var opened)) return;
+        foreach (var resolved in opened.Values)
+            providers.Get(resolved.Provider).ClearPool(resolved);
     }
 
     /// <summary>
@@ -65,10 +92,10 @@ public sealed class QueryService(ConnectionStore store, ProviderRegistry provide
         var catalog = providers.Get(profile.Provider).CatalogDatabase;
         if (catalog is not null && !string.Equals(catalog, profile.Database, StringComparison.OrdinalIgnoreCase))
         {
-            try { return await OpenAsync(store.Resolve(profile, catalog), ct); }
+            try { return await OpenAsync(profile, catalog, ct); }
             catch (DbException) { /* no access to the catalog database: fall back to the profile's */ }
         }
-        return await OpenAsync(store.Resolve(profile), ct);
+        return await OpenAsync(profile, null, ct);
     }
 
     public async Task<QueryResponse> ExecuteAsync(QueryRequest request, CancellationToken ct)
@@ -79,9 +106,23 @@ public sealed class QueryService(ConnectionStore store, ProviderRegistry provide
         var messages = new List<string>();
         var recordsAffected = 0;
 
-        var (provider, connection) = await OpenAsync(request.ConnectionId, request.Database, ct);
+        var profile = await store.GetAsync(request.ConnectionId, ct)
+                      ?? throw new KeyNotFoundException($"Connection {request.ConnectionId} not found.");
+        var readOnly = profile.Production && !request.AllowWrites;
+        if (readOnly && WriteGuard.FindWrite(request.Sql) is { } hit)
+            return new QueryResponse([], [], 0, sw.ElapsedMilliseconds, new QueryError(
+                $"Production connection is read-only in this tab. {hit.Keyword} can change data or schema. Turn on \"Allow writes\" to run it.",
+                hit.Line, null), Connected: false);
+
+        var (provider, connection) = await OpenAsync(profile, string.IsNullOrWhiteSpace(request.Database) ? null : request.Database, ct);
         await using var _ = connection;
         provider.OnMessage(connection, messages.Add);
+        if (readOnly && provider.ReadOnlySessionSql is { } readOnlySql)
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = readOnlySql;
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
 
         foreach (var batch in provider.SplitBatches(request.Sql))
         {

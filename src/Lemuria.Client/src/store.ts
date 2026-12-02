@@ -1,5 +1,5 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
-import { api, type Connection, type SchemaInfo } from './api.js';
+import { api, onConnectionUsed, type Connection, type SchemaInfo } from './api.js';
 
 /** database undefined = every database of the connection. */
 export type SchemaInvalidated = { connectionId: string; database?: string };
@@ -7,7 +7,32 @@ export type SchemaInvalidated = { connectionId: string; database?: string };
 /** Minimal app-wide store: connections + cached schema metadata. */
 class AppStore extends EventTarget {
   connections: Connection[] = [];
+  /**
+   * Connections that reached their server since the last Disconnect. The server pools sessions per connection,
+   * so this means "Lemuria may hold open sessions there", not "a query is running".
+   */
+  connected = new Set<string>();
   private schemas = new Map<string, Promise<SchemaInfo>>();
+
+  constructor() {
+    super();
+    onConnectionUsed((id) => {
+      if (this.connected.has(id)) return;
+      this.connected.add(id);
+      this.changed();
+    });
+  }
+
+  /**
+   * Close the connection's server sessions and forget its cached schemas. Open query tabs are not told
+   * (no 'schema-invalidated'), so they do not reconnect at once; they reconnect on their next Run.
+   */
+  async disconnect(connectionId: string) {
+    await api.disconnect(connectionId);
+    for (const key of [...this.schemas.keys()]) if (key.startsWith(connectionId + '|')) this.schemas.delete(key);
+    this.connected.delete(connectionId);
+    this.changed();
+  }
 
   async loadConnections() {
     this.connections = await api.listConnections();

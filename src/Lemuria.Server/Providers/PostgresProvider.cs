@@ -42,6 +42,15 @@ public sealed class PostgresProvider : IDbProvider
         return new NpgsqlConnection(builder.ConnectionString);
     }
 
+    public void ClearPool(ResolvedConnection c)
+    {
+        using var conn = (NpgsqlConnection)CreateConnection(c);
+        NpgsqlConnection.ClearPool(conn);
+    }
+
+    // Npgsql resets the session (DISCARD ALL) before a pooled connection is used again, so this does not leak.
+    public string? ReadOnlySessionSql => "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+
     public async Task<IReadOnlyList<string>> GetDatabasesAsync(DbConnection open, CancellationToken ct)
     {
         await using var cmd = open.CreateCommand();
